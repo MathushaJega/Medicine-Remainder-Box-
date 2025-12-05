@@ -1,0 +1,20 @@
+G04 Layer: DocumentLayer*
+G04 EasyEDA v6.5.51, 2025-11-10 10:12:28*
+G04 27cd1e0b0a404ed586efc01788a86988,28ceb3a4f2c647e4ad879f103dd8828b,10*
+G04 Gerber Generator version 0.2*
+G04 Scale: 100 percent, Rotated: No, Reflected: No *
+G04 Dimensions in millimeters *
+G04 leading zeros omitted , absolute positions ,4 integer and 5 decimal *
+%FSLAX45Y45*%
+%MOMM*%
+
+%ADD10C,1.0000*%
+%ADD11C,0.0193*%
+
+%LPD*%
+D10*
+G75*
+G01
+X7708113Y3683000D02*
+G03X7708113Y3683000I-50013J0D01*
+M02*

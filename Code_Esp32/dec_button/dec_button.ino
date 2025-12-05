@@ -1,0 +1,472 @@
+#include <Wire.h>
+#include <RTClib.h>
+#include <LiquidCrystal_I2C.h>
+#include <EEPROM.h>
+
+// ---------------- LCD Connections (ESP32) ----------------
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+const char* daysOfWeek[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+
+// ---------------- RTC ----------------
+RTC_DS3231 rtc;
+
+// ---------------- Buttons (ESP32 GPIOs) ----------------
+#define setButton 32
+#define incButton 33
+#define decButton 12  // Decrement button
+#define nextButton 25
+#define specialButton 14  // 4th button for special reminder
+
+// ---------------- Reed & Buzzer ----------------
+#define REED_PIN 27
+#define BUZZER_PIN 26
+
+// ---------------- MCP23017 (Only One Used) ----------------
+#define MCP1_ADDR 0x20
+uint8_t mcp1_portA = 0xFF;
+uint8_t mcp1_portB = 0xFF;
+
+// ---------------- New LED Connections (Direct ESP32) ----------------
+#define MON_LED 18 
+#define TUE_LED 5
+#define WED_LED 4
+#define THU_LED 2 
+#define SUN_LED 19 
+#define SPECIAL_LED 15  // New LED for special reminder blinking
+
+// ---------------- Reminder Slots ----------------
+int reminderHours[3];
+int reminderMinutes[3];
+const unsigned long alarmDuration = 1UL * 60UL * 1000UL; // 1 minute blink
+unsigned long alarmStartMillis = 0;
+bool alarmActive = false;
+int activeLedIndex = -1;
+
+// ---------------- Special Reminder ----------------
+int specialHour = 0;
+int specialMinute = 0;
+int intervalhours = 0;
+bool specialModeActive = false;
+unsigned long nextSpecialMillis = 0;
+
+// ---------------- Post-blink flag ----------------
+bool allLedsFinished = false; // triggers LOW + buzzer after all 21 LEDs
+
+// ---------------- Slot-to-LED Mapping ----------------
+// (Adjusted to work with single MCP and direct ESP LEDs)
+int slotLedMap[7][3] = {
+  {0, 19, 12},  // Sun  
+  {1, 18, 13},  // Mon  
+  {2, 20, 7},   // Tue  
+  {3, 17, 8},   // Wed  
+  {4, 16, 9},   // Thu   
+  {5, 15, 10},  // Fri  
+  {6, 14, 11}   // Sat  
+};
+
+// ----------------- Helper Functions -----------------
+void printTwoDigits(int num) {
+  if (num < 10) lcd.print("0");
+  lcd.print(num);
+}
+
+void saveRemindersToEEPROM() {
+  for (int i = 0; i < 3; i++) {
+    EEPROM.write(i * 2, reminderHours[i]);
+    EEPROM.write(i * 2 + 1, reminderMinutes[i]);
+  }
+  EEPROM.commit();
+}
+
+void loadRemindersFromEEPROM() {
+  for (int i = 0; i < 3; i++) {
+    reminderHours[i] = EEPROM.read(i * 2);
+    reminderMinutes[i] = EEPROM.read(i * 2 + 1);
+  }
+}
+
+void printRemindersSerial() {
+  Serial.println("Stored Reminder Times:");
+  for (int i = 0; i < 3; i++) {
+    Serial.print("Reminder ");
+    Serial.print(i + 1);
+    Serial.print(": ");
+    if (reminderHours[i] < 10) Serial.print("0");
+    Serial.print(reminderHours[i]);
+    Serial.print(":");
+    if (reminderMinutes[i] < 10) Serial.print("0");
+    Serial.println(reminderMinutes[i]);
+  }
+}
+
+// ----------------- MCP23017 LED Functions -----------------
+void mcpInit(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  Wire.write(0x00); Wire.write(0x00);  // IODIRA
+  Wire.endTransmission();
+  Wire.beginTransmission(addr);
+  Wire.write(0x01); Wire.write(0x00);  // IODIRB
+  Wire.endTransmission();
+  Wire.beginTransmission(addr);
+  Wire.write(0x12); Wire.write(0xFF);  // GPIOA
+  Wire.endTransmission();
+  Wire.beginTransmission(addr);
+  Wire.write(0x13); Wire.write(0xFF);  // GPIOB
+  Wire.endTransmission();
+}
+
+void writeMcpA(uint8_t addr, uint8_t value) {
+  Wire.beginTransmission(addr);
+  Wire.write(0x12);
+  Wire.write(value);
+  Wire.endTransmission();
+}
+void writeMcpB(uint8_t addr, uint8_t value) {
+  Wire.beginTransmission(addr);
+  Wire.write(0x13);
+  Wire.write(value);
+  Wire.endTransmission();
+}
+
+// ----------------- Set LED Function -----------------
+void setLed(int ledIndex, bool state) {
+  uint8_t bitMask;
+
+  // Handle MCP1 LEDs (0–15)
+  if (ledIndex >= 0 && ledIndex <= 15) {
+    switch (ledIndex) {
+      case 0: bitMask = 1 << 7; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 1: bitMask = 1 << 6; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 2: bitMask = 1 << 5; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 3: bitMask = 1 << 4; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 4: bitMask = 1 << 3; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 5: bitMask = 1 << 2; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 6: bitMask = 1 << 1; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 7: bitMask = 1 << 0; if (state) mcp1_portB &= ~bitMask; else mcp1_portB |= bitMask; break;
+      case 8: bitMask = 1 << 7; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+      case 9: bitMask = 1 << 6; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+      case 10: bitMask = 1 << 5; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+      case 11: bitMask = 1 << 4; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+      case 12: bitMask = 1 << 3; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+      case 13: bitMask = 1 << 2; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+      case 14: bitMask = 1 << 1; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+      case 15: bitMask = 1 << 0; if (state) mcp1_portA &= ~bitMask; else mcp1_portA |= bitMask; break;
+    }
+    writeMcpB(MCP1_ADDR, mcp1_portB);
+    writeMcpA(MCP1_ADDR, mcp1_portA);
+  }
+
+  // Handle new ESP32 LEDs
+  else {
+    switch (ledIndex) {
+      case 19: digitalWrite(MON_LED, state); break;
+      case 20: digitalWrite(TUE_LED, state); break;
+      case 18: digitalWrite(WED_LED, state); break;
+      case 17: digitalWrite(THU_LED, state); break;
+      case 16: digitalWrite(SUN_LED, state); break;
+      case 21: digitalWrite(SPECIAL_LED, state); break; // special LED
+      default: break;
+    }
+  }
+}
+
+// ----------------- Setup -----------------
+void setup() {
+  Wire.begin();
+  Serial.begin(115200);
+  lcd.init();
+  lcd.backlight();
+
+  pinMode(incButton, INPUT_PULLUP);
+  pinMode(decButton, INPUT_PULLUP); // decrement
+  pinMode(nextButton, INPUT_PULLUP);
+  pinMode(setButton, INPUT_PULLUP);
+  pinMode(specialButton, INPUT_PULLUP);
+  pinMode(REED_PIN, INPUT_PULLUP);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  // Initialize new ESP32 LED pins
+  pinMode(MON_LED, OUTPUT);
+  pinMode(TUE_LED, OUTPUT);
+  pinMode(WED_LED, OUTPUT);
+  pinMode(THU_LED, OUTPUT);
+  pinMode(SUN_LED, OUTPUT);
+  pinMode(SPECIAL_LED, OUTPUT);
+  digitalWrite(MON_LED, LOW);
+  digitalWrite(TUE_LED, LOW);
+  digitalWrite(WED_LED, LOW);
+  digitalWrite(THU_LED, LOW);
+  digitalWrite(SUN_LED, LOW);
+  digitalWrite(SPECIAL_LED, LOW);
+
+  lcd.setCursor(0, 0);
+  lcd.print("Medicine Reminder");
+  lcd.setCursor(0, 1);
+  lcd.print("Initializing...");
+  delay(1500);
+
+  if (!rtc.begin()) {
+    lcd.clear();
+    lcd.print("RTC not found!");
+    while (1);
+  }
+  if (rtc.lostPower()) rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+
+  mcpInit(MCP1_ADDR);
+  for (int i = 0; i < 21; i++) setLed(i, false);
+
+  EEPROM.begin(10);
+  loadRemindersFromEEPROM();
+  printRemindersSerial();
+
+  lcd.clear();
+}
+
+// ----------------- Loop -----------------
+void loop() {
+  DateTime now = rtc.now();
+
+  // Display Time
+  lcd.setCursor(0, 0);
+  lcd.print("Time:");
+  printTwoDigits(now.hour());
+  lcd.print(":");
+  printTwoDigits(now.minute());
+  lcd.print(":");
+  printTwoDigits(now.second());
+
+  // Display Day and Date
+  lcd.setCursor(0, 1);
+  lcd.print(daysOfWeek[now.dayOfTheWeek()]);
+  lcd.print(" ");
+  lcd.print(now.day());
+  lcd.print("/");
+  lcd.print(now.month());
+  lcd.print("/");
+  lcd.print(now.year());
+
+  // ---------- Normal Reminder Setup ----------
+  if (digitalRead(setButton) == LOW) setReminderMode();
+
+  // ---------- Special Reminder Setup ----------
+  if (digitalRead(specialButton) == LOW) setSpecialReminder();
+
+  // ---------- Check Normal Reminders ----------
+  static int lastTriggeredMinute[3] = {-1, -1, -1};
+  int day = now.dayOfTheWeek();
+
+  for (int i = 0; i < 3; i++) {
+    if (now.hour() == reminderHours[i] &&
+        now.minute() == reminderMinutes[i] &&
+        now.minute() != lastTriggeredMinute[i]) {
+      lastTriggeredMinute[i] = now.minute();
+      alarmActive = true;
+      activeLedIndex = slotLedMap[day][i];
+      alarmStartMillis = millis();
+    }
+  }
+
+  // ---------- Check Special Reminder ----------
+  if (specialModeActive) {
+    unsigned long currentMillis = millis();
+    if (currentMillis >= nextSpecialMillis) {
+      alarmActive = true;
+      activeLedIndex = 21; // special LED index
+      alarmStartMillis = millis();
+      nextSpecialMillis = currentMillis + (intervalhours * 3600000UL);
+    }
+  }
+
+  if (alarmActive) handleAlarm();
+
+  // Handle SPECIAL_LED blinking
+  if (specialModeActive && alarmActive && activeLedIndex == 21) {
+    unsigned long elapsed = millis() - alarmStartMillis;
+    if (elapsed <= alarmDuration) {
+      digitalWrite(SPECIAL_LED, ((elapsed / 500) % 2 == 0)); // blink 1 Hz
+    } else {
+      digitalWrite(SPECIAL_LED, LOW); // turn off after 1 min
+    }
+  }
+
+  delay(200);
+}
+
+// ----------------- Set Reminder Mode -----------------
+void setReminderMode() {
+  int reminderIndex = 0;
+  int stage = 0;
+  lcd.clear();
+  lcd.print("Set Reminders");
+  delay(500);
+
+  while (reminderIndex < 3) {
+    lcd.setCursor(0, 0);
+    lcd.print("   Reminder ");
+    lcd.print(reminderIndex + 1);
+    lcd.setCursor(0, 1);
+    printTwoDigits(reminderHours[reminderIndex]);
+    lcd.print(":");
+    printTwoDigits(reminderMinutes[reminderIndex]);
+
+    if (digitalRead(incButton) == LOW) {
+      if (stage == 0)
+        reminderHours[reminderIndex] = (reminderHours[reminderIndex] + 1) % 24;
+      else
+        reminderMinutes[reminderIndex] = (reminderMinutes[reminderIndex] + 1) % 60;
+      delay(300);
+    }
+
+    if (digitalRead(decButton) == LOW) {
+      if (stage == 0)
+        reminderHours[reminderIndex] = (reminderHours[reminderIndex] + 23) % 24;
+      else
+        reminderMinutes[reminderIndex] = (reminderMinutes[reminderIndex] + 59) % 60;
+      delay(300);
+    }
+
+    if (digitalRead(nextButton) == LOW) {
+      stage++;
+      while (digitalRead(nextButton) == LOW);
+      if (stage > 1) {
+        stage = 0;
+        reminderIndex++;
+        if (reminderIndex >= 3) {
+          saveRemindersToEEPROM();
+          printRemindersSerial();
+          lcd.clear();
+          lcd.print("Reminders Saved");
+          delay(1000);
+          lcd.clear();
+          return;
+        }
+      }
+    }
+  }
+}
+
+// ----------------- Set Special Reminder -----------------
+void setSpecialReminder() {
+  lcd.clear();
+  lcd.print("Set Special Time");
+  delay(500);
+
+  int stage = 0;
+  int tempHour = specialHour;
+  int tempMinute = specialMinute;
+  int tempInterval = intervalhours;
+
+  while (true) {
+    lcd.setCursor(0, 0);
+    if (stage < 2) {
+      lcd.print("init_Time: ");
+      printTwoDigits(tempHour);
+      lcd.print(":");
+      printTwoDigits(tempMinute);
+    } else {
+      lcd.print("Interval : ");
+      lcd.setCursor(10, 0);
+      lcd.print(tempInterval);
+      lcd.print(" hrs ");
+    }
+
+    lcd.setCursor(0, 1);
+    if (stage == 0) lcd.print("Set Hour press N");
+    else if (stage == 1) lcd.print("Set Min  press N");
+    else lcd.print("Set Interval    ");
+
+    if (digitalRead(incButton) == LOW) {
+      if (stage == 0) tempHour = (tempHour + 1) % 24;
+      else if (stage == 1) tempMinute = (tempMinute + 1) % 60;
+      else if (stage == 2) tempInterval = (tempInterval + 1) % 60;
+      delay(250);
+    }
+
+    if (digitalRead(decButton) == LOW) {
+      if (stage == 0) tempHour = (tempHour + 23) % 24;
+      else if (stage == 1) tempMinute = (tempMinute + 59) % 60;
+      else if (stage == 2) tempInterval = (tempInterval + 59) % 60;
+      delay(250);
+    }
+
+    if (digitalRead(nextButton) == LOW) {
+      stage++;
+      while (digitalRead(nextButton) == LOW);
+      if (stage > 2) {
+        specialHour = tempHour;
+        specialMinute = tempMinute;
+        intervalhours = tempInterval;
+
+        DateTime now = rtc.now();
+        unsigned long nowMillis = millis();
+        long delayUntilStart =
+          ((specialHour * 3600UL + specialMinute * 60UL) -
+           (now.hour() * 3600UL + now.minute() * 60UL + now.second())) * 1000L;
+        if (delayUntilStart < 0) delayUntilStart += 86400000UL;
+
+        nextSpecialMillis = nowMillis + delayUntilStart;
+        specialModeActive = true;
+
+        lcd.clear();
+        lcd.print("Special Rem Set!");
+        delay(1000);
+        lcd.clear();
+        return;
+      }
+    }
+  }
+}
+
+// ----------------- Handle Alarm -----------------
+void handleAlarm() {
+  unsigned long elapsed = millis() - alarmStartMillis;
+
+  // Normal blinking
+  if (elapsed <= alarmDuration) {
+    setLed(activeLedIndex, ((elapsed / 500) % 2 == 0));
+    if (digitalRead(REED_PIN) == HIGH) {
+      digitalWrite(BUZZER_PIN, LOW);
+      lcd.setCursor(0, 0);
+      lcd.print("OPEN         ");
+      delay(1000);
+      lcd.clear();
+    } else {
+      digitalWrite(BUZZER_PIN, HIGH);
+      lcd.setCursor(0, 0);
+      lcd.print("CLOSED       ");
+      delay(1000);
+      lcd.clear();
+    }
+  } 
+  // After blinking
+  else {
+    setLed(activeLedIndex, false);
+    digitalWrite(BUZZER_PIN, LOW);
+
+    // If it was a normal LED (0–20), mark that one LED finished
+    if (activeLedIndex >= 0 && activeLedIndex <= 20) {
+      allLedsFinished = true;
+    }
+
+    alarmActive = false;
+    activeLedIndex = -1;
+    lcd.clear();
+    lcd.print("Reminder Done");
+    delay(500);
+  }
+
+  // After all 21 LEDs finished
+  if (allLedsFinished) {
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("REFILL THE BOX");
+    unsigned long lowStart = millis();
+    while (millis() - lowStart <= 60000UL) { // 1 minute buzzer
+      digitalWrite(BUZZER_PIN, HIGH);
+    }
+    digitalWrite(BUZZER_PIN, LOW);
+    lcd.clear();
+    allLedsFinished = false; // reset for next cycle
+  }
+}

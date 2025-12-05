@@ -1,0 +1,28 @@
+G04 Layer: BottomSilkscreenLayer*
+G04 EasyEDA v6.5.51, 2025-11-10 11:00:47*
+G04 b78211d5464c4284adf0e4024c2051c0,28ceb3a4f2c647e4ad879f103dd8828b,10*
+G04 Gerber Generator version 0.2*
+G04 Scale: 100 percent, Rotated: No, Reflected: No *
+G04 Dimensions in millimeters *
+G04 leading zeros omitted , absolute positions ,4 integer and 5 decimal *
+%FSLAX45Y45*%
+%MOMM*%
+
+%ADD10C,0.2500*%
+%ADD11C,0.0173*%
+
+%LPD*%
+D10*
+G75*
+G01
+X3189351Y-137312D02*
+G03X3189351Y-137312I-69952J0D01*
+G75*
+G01
+X6089752Y-139700D02*
+G03X6089752Y-139700I-69952J0D01*
+G75*
+G01
+X6087542Y-1843202D02*
+G03X6087542Y-1843202I-69952J0D01*
+M02*

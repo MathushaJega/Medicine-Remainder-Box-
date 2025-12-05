@@ -1,0 +1,18 @@
+
+
+   ---- Transcoding 'C:\Users\ACER\Downloads\project\Gerber_project_PCB_project_2025-11-10\Gerber_BottomLayer.GBL' ----   Mon Nov 10 11:01:53 2025
+
+D10   --> D100
+-----------------------------------------------------------------
+
+
+   ---- Transcoding 'C:\Users\ACER\Downloads\project\Gerber_project_PCB_project_2025-11-10\Gerber_TopLayer.GTL' ----   Mon Nov 10 11:01:53 2025
+
+D10   --> D101
+-----------------------------------------------------------------
+
+
+   ---- Transcoding 'C:\Users\ACER\Downloads\project\Gerber_project_PCB_project_2025-11-10\Drill_PTH_Through_Via.DRL' ----   Mon Nov 10 11:02:06 2025
+
+T2   --> T8
+-----------------------------------------------------------------
